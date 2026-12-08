@@ -189,3 +189,55 @@ test('Gateway 透明转发端到端 ACK，不在中继节点消费或代答', as
   assert.equal(errors.events.length, 0, 'Gateway 不消费这条 ACK')
   await terminateSilent(gw)
 })
+
+test('注册被拒且未收到 ACK，旧握手不能把重连标成 offline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const app = await startBare('me', { ackTimeoutMs: 20 })
+  t.after(() => terminateSilent(app))
+  const warnings = collect(app.bus, 'nacp:internal:ack:warning')
+  const rejected = {
+    id: 'rejected',
+    async send(request) {
+      if (request.type !== 'register') return
+      queueMicrotask(() => app.nacp.inbound(msg('response', {
+        from: 'them', to: 'me', meta: { parentId: request.id, isOk: false, whyNotOk: 'appId-in-use' },
+      }), rejected))
+    },
+    close() { app.bus.emit('nact:peer:disconnect', { peerId: this.id }) },
+  }
+  app.nact.addPeer(rejected)
+  assert.equal(await app.nacp.register('them', rejected), false)
+  const { peer: replacement } = fakePeer(app, 'replacement')
+  app.nact.addPeer(replacement)
+  assert.equal(await app.nacp.register('them', replacement), true)
+
+  t.mock.timers.tick(21)
+  assert.deepEqual(app.listConnectedApp(), ['them'])
+  assert.deepEqual(warnings.events, [])
+})
+
+test('同一 Gateway 在宽限期内换 peer，保留槽位并取消旧宽限计时', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const app = await startBare('me', { reconnectGraceMs: 50 })
+  t.after(() => terminateSilent(app))
+  const errors = collect(app.bus, 'nacp:internal:register:error')
+  const register = (peerId, requestId) => {
+    const { peer, sent } = fakePeer(app, peerId)
+    app.nact.addPeer(peer)
+    app.nacp.inbound(registerMsg({ from: 'gw', to: 'me', id: requestId, payload: { isGateway: true } }), peer)
+    return sent
+  }
+
+  register('old', 'register-old')
+  assert.equal(app.nacp.getGatewayPeerId(), 'old')
+  app.bus.emit('nact:peer:disconnect', { peerId: 'old' })
+  assert.deepEqual(app.listConnectedApp(), [])
+  const sent = register('new', 'register-new')
+  assert.equal(sent.find(m => m.type === 'response')?.meta.isOk, true)
+  assert.equal(app.nacp.getGatewayPeerId(), 'new')
+
+  t.mock.timers.tick(51)
+  assert.deepEqual(app.listConnectedApp(), ['gw'])
+  assert.equal(app.nacp.getGatewayPeerId(), 'new')
+  assert.deepEqual(errors.events, [])
+})

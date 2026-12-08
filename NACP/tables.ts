@@ -24,7 +24,8 @@ export class PeerAppConnectionTable {
   bind(appId: string, peerId: NACTPeerId) { this.appIdPeerSheet.set(appId, { peerId, state: 'online' }) }
 
   setGateway(peerId: NACTPeerId, appId: string): boolean {
-    if (this._gatewayPeerId !== undefined && this._gatewayPeerId !== peerId) return false
+    // The same Gateway can return on a new transport during the reconnect window.
+    if (this._gatewayPeerId !== undefined && this._gatewayPeerId !== peerId && this._gatewayAppId !== appId) return false
     this._gatewayPeerId = peerId
     this._gatewayAppId = appId
     return true
