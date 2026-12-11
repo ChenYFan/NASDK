@@ -1,0 +1,118 @@
+name: Publish NASDK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: nasdk-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/qa')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - name: Plan release
+        id: plan
+        shell: bash
+        run: |
+          name=$(node -p 'require("./package.json").name')
+          base=$(node -p 'require("./package.json").version')
+          if [[ ! "$base" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo '::error::Set a stable base version (X.Y.Z) in package.json.'
+            exit 1
+          fi
+
+          if [[ "$GITHUB_REF_NAME" == qa ]]; then
+            versions=$(npm view "$name" versions --json --prefer-online)
+            max=0
+            prefix="$base-qa-"
+            while IFS= read -r candidate; do
+              [[ "$candidate" == "$prefix"* ]] || continue
+              n=${candidate#"$prefix"}
+              [[ "$n" =~ ^[1-9][0-9]*$ ]] || continue
+              if (( n > max )); then max=$n; fi
+            done < <(jq -r 'if type == "array" then .[] else . end' <<< "$versions"; git tag --list "v$prefix*" --format='%(refname:lstrip=2)' | cut -c2-)
+            version="$prefix$((max + 1))"
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+            echo 'release=true' >> "$GITHUB_OUTPUT"
+            echo 'dist_tag=qa' >> "$GITHUB_OUTPUT"
+          else
+            version=$base
+            versions=$(npm view "$name" versions --json --prefer-online)
+            if jq -e --arg version "$version" 'if type == "array" then index($version) != null else . == $version end' <<< "$versions" >/dev/null; then
+              # Finish a release if npm succeeded on this commit but GitHub Release creation did not.
+              published_sha=$(npm view "$name@$version" gitHead --prefer-online)
+              if [[ "$published_sha" != "$GITHUB_SHA" ]]; then
+                echo "$name@$version is already published; bump package.json for a new release."
+                exit 0
+              fi
+              echo 'publish=false' >> "$GITHUB_OUTPUT"
+            else
+              echo 'publish=true' >> "$GITHUB_OUTPUT"
+            fi
+            if git rev-parse --verify --quiet "refs/tags/v$version" >/dev/null; then
+              if [[ "$(git rev-parse "refs/tags/v$version^{commit}")" != "$GITHUB_SHA" ]]; then
+                echo "::error::Tag v$version points to a different commit."
+                exit 1
+              fi
+            fi
+            echo 'release=true' >> "$GITHUB_OUTPUT"
+            echo 'dist_tag=latest' >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install and verify
+        if: steps.plan.outputs.publish == 'true'
+        run: |
+          npm ci
+          npm run test:type
+          npm run build
+          npm run test:simple
+          node --import tsx --test test/full/ack.test.mjs
+
+      - name: Publish to npm
+        if: steps.plan.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          DIST_TAG: ${{ steps.plan.outputs.dist_tag }}
+        run: |
+          if [[ "$DIST_TAG" == qa ]]; then
+            npm version "$VERSION" --no-git-tag-version --workspaces=false
+          fi
+          npm publish --workspaces=false --access public --tag "$DIST_TAG"
+
+      - name: Create GitHub Release
+        if: steps.plan.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          DIST_TAG: ${{ steps.plan.outputs.dist_tag }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exit 0
+          fi
+          args=(--latest)
+          if [[ "$DIST_TAG" == qa ]]; then args=(--prerelease --latest=false); fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$tag" --generate-notes "${args[@]}"

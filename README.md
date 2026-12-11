@@ -34,6 +34,19 @@ npm install @nyirusu/nasdk
 - [完整文档站](./docs/index.md)
 - [设计意图](./docs/design/overview.md)
 
+## 发布
+
+`.github/workflows/release.yml` 发布主包 `@nyirusu/nasdk`。仓库的 `package.json` 和锁文件保留 `X.Y.Z` 基础版本：
+
+| 分支 | 触发方式 | npm | GitHub Release |
+| --- | --- | --- | --- |
+| `qa` | Actions → **Publish NASDK** → **Run workflow**，选择 `qa` | `X.Y.Z-qa-1`、`X.Y.Z-qa-2` …，dist-tag `qa` | 同版本的 `v` 标签，标记为 Pre-release |
+| `main` | push 后自动校验并发布未发布的基础版本 | `X.Y.Z`，dist-tag `latest` | 同版本的正式 Release |
+
+QA 序号按基础版本独立递增，同时检查 npm 上已有版本和 Git 标签。QA 安装命令：`npm install @nyirusu/nasdk@qa`。正式发布前，请更新 `package.json` 和 `package-lock.json` 的基础版本。
+
+首次启用时，在 npm 的 `@nyirusu/nasdk` 包设置中添加 [Trusted Publisher](https://docs.npmjs.com/trusted-publishers)：选择 GitHub Actions，填写 `ChenYFan/NASDK` 和工作流文件名 `release.yml`。工作流通过 OIDC 获取发布权限，无需配置长期 npm token。GitHub Release 使用工作流的 `GITHUB_TOKEN`。
+
 ## License
 
 MIT License

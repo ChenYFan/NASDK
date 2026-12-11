@@ -295,6 +295,7 @@ export class NACP {
     const returning = this.peerAppTable.getState(to) === 'offline'   // read before bind resets it
     // Bind eagerly: the handshake response routes by appId.
     this.bindAppId(to, peer.id)
+    const request = this.build('register', to) as RegisterMessage
     const fail = (reason: string): false => {
       this.napp.bus.emit(NACPInternal.registerError, { fromPeerId: peer.id, from: to, reason })
       this.dropAppId(to)
@@ -304,12 +305,15 @@ export class NACP {
 
     let res: ResponseMessage
     try {
-      res = await this.Send4Response(this.build('register', to) as RegisterMessage, to)
+      res = await this.Send4Response(request, to)
     } catch (e) {
+      // A rejection may send a Response without an ACK. Retire this transport's register.
+      this.discardOutbound(request.id)
       if (!(e instanceof NACPError)) return fail('register-failed')
       if (e.code === 'response-not-ok') return fail(e.message)
       return fail(e.code === 'timeout' ? 'response-timeout' : e.code)
     }
+    this.discardOutbound(request.id)
     if (res.from !== to) return fail('expect-mismatch')
 
     const reg = res.payload as RegisterResponsePayload | undefined
